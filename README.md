@@ -25,6 +25,8 @@ If more than one subscription copy is installed, or Steam discovery misses your 
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\City-Overlook-Location.ps1 -Install -ProjectDirectory 'D:\SteamLibrary\steamapps\workshop\content\431960\3844991728'
 ```
 
+The installer builds a small Windows launcher locally. Scheduled runs use it to start the helper without creating a console window. To update an existing installation, run the install command again for the same wallpaper folder.
+
 ### Refresh or uninstall
 
 To refresh once without registering a task, omit `-Install`. To remove the installed task and its location file, run the command below. It uses the folder configured at installation, even if you have since unsubscribed.
