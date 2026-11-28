@@ -1,33 +1,115 @@
 [CmdletBinding(DefaultParameterSetName='Update')]
 param(
-    [Parameter(Mandatory=$true)][string]$ProjectDirectory,
+    [string]$ProjectDirectory,
     [Parameter(Mandatory=$true,ParameterSetName='Install')][switch]$Install,
     [Parameter(Mandatory=$true,ParameterSetName='Uninstall')][switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    throw 'Run this script with Windows PowerShell 5.1 (powershell.exe).'
+}
 $taskName = 'City Overlook Location Helper'
-$project = (Resolve-Path -LiteralPath $ProjectDirectory).ProviderPath.TrimEnd('\')
-$path = $project.TrimEnd('\')
-$subscription = $path -match '(?i)\\steamapps\\workshop\\content\\431960\\3844991728$'
-$privateCopy = $path -match '(?i)\\steamapps\\common\\wallpaper_engine\\projects\\myprojects\\memedroids-city-overlook-live$'
-$locationRoot = [IO.Path]::GetPathRoot($path)
-if (!$subscription -and !$privateCopy) { throw 'Choose the downloaded City Overlook item (3844991728) or the private City Overlook Live copy. The Workshop editor folder is never a location target.' }
-if ((New-Object IO.DriveInfo $locationRoot).DriveFormat -ne 'NTFS') { throw 'The helper stores location only on an NTFS drive, where it can restrict file access.' }
-$metadata = Get-Content -LiteralPath (Join-Path $path 'project.json') -Raw | ConvertFrom-Json
-if ($metadata.file -ne 'index.html' -or !$metadata.general.properties.requestpclocation -or
-    ($subscription -and $metadata.workshopid -ne '3844991728') -or
-    ($privateCopy -and ($metadata.visibility -ne 'private' -or $metadata.workshopid))) {
-    throw 'The selected directory does not contain the expected City Overlook project.'
-}
-for ($parent = Get-Item -LiteralPath $path; $parent; $parent = $parent.Parent) {
-    if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Choose the physical Steam library path rather than a linked directory.' }
-}
-$positionFile = Join-Path $path 'city-overlook-location.local.json'
-if ((Test-Path -LiteralPath $positionFile) -and ((Get-Item -LiteralPath $positionFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw 'The location file is a link and will not be used.'
-}
 $installedScript = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CityOverlookLocation\City-Overlook-Location.ps1'
+
+function Find-WorkshopProject {
+    $steamPath = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue
+    if (!$steamPath) {
+        $client = Get-Process steam -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($client.Path) { $steamPath = Split-Path -Parent $client.Path }
+    }
+    $libraries = @()
+    if ($steamPath) {
+        $libraries += $steamPath
+        $libraryFile = Join-Path $steamPath 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $libraryFile -PathType Leaf) {
+            $vdf = Get-Content -LiteralPath $libraryFile -Raw
+            $libraries += [regex]::Matches($vdf, '(?m)^\s*"path"\s+"([^"]+)"') | ForEach-Object {
+                $_.Groups[1].Value.Replace('\\', '\')
+            }
+        }
+    }
+    foreach ($engine in (Get-Process wallpaper64,wallpaper32 -ErrorAction SilentlyContinue)) {
+        if ($engine.Path -match '(?i)^(.*)\\steamapps\\common\\wallpaper_engine\\[^\\]+\.exe$') {
+            $libraries += $Matches[1]
+        }
+    }
+    $possible = @(foreach ($library in ($libraries | Sort-Object -Unique)) {
+        $directory = Join-Path $library 'steamapps\workshop\content\431960\3844991728'
+        if (Test-Path -LiteralPath (Join-Path $directory 'project.json') -PathType Leaf) {
+            (Resolve-Path -LiteralPath $directory).ProviderPath
+        }
+    })
+    $possible = @($possible | Sort-Object -Unique)
+    if (!$possible.Count) {
+        throw 'City Overlook was not found in the Steam libraries. Subscribe and let Steam download it, or pass -ProjectDirectory using Open in Explorer in Wallpaper Engine.'
+    }
+    if ($possible.Count -gt 1) {
+        $choices = $possible -join [Environment]::NewLine
+        throw "More than one City Overlook download exists. Use Open in Explorer on your selected copy and pass its -ProjectDirectory:$([Environment]::NewLine)$choices"
+    }
+    return $possible[0]
+}
+
+$registeredTask = $null
+if ($Uninstall) {
+    $registeredTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($registeredTask) {
+        $action = @($registeredTask.Actions)
+        $arguments = $action[0].Arguments
+        $ownScript = '-File "' + $installedScript + '" -ProjectDirectory "'
+        if ($action.Count -ne 1 -or !$arguments -or !$arguments.Contains($ownScript) -or
+            $arguments -notmatch '-ProjectDirectory "([^"]+)"$') {
+            throw 'The matching task name is in use by another action. Check it in Task Scheduler.'
+        }
+        $configured = $Matches[1]
+        if ($ProjectDirectory -and [IO.Path]::GetFullPath($ProjectDirectory).TrimEnd('\') -ne $configured) {
+            throw 'The specified folder does not match this task. Run -Uninstall without a path to remove the configured installation.'
+        }
+        $ProjectDirectory = $configured
+    }
+} elseif (!$ProjectDirectory) {
+    $ProjectDirectory = Find-WorkshopProject
+}
+
+$positionFile = $null
+if ($ProjectDirectory) {
+    $project = [IO.Path]::GetFullPath($ProjectDirectory).TrimEnd('\')
+    $subscription = $project -match '(?i)\\steamapps\\workshop\\content\\431960\\3844991728$'
+    $privateCopy = $project -match '(?i)\\steamapps\\common\\wallpaper_engine\\projects\\myprojects\\memedroids-city-overlook-live$'
+    if (!$subscription -and !$privateCopy) {
+        throw 'Choose the downloaded City Overlook item (3844991728) or the private City Overlook Live copy. The Workshop editor folder is never a location target.'
+    }
+    if (Test-Path -LiteralPath $project -PathType Container) {
+        for ($parent = Get-Item -LiteralPath $project -Force; $parent; $parent = $parent.Parent) {
+            if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Choose the physical Steam library path rather than a linked directory.' }
+        }
+        $positionFile = Join-Path $project 'city-overlook-location.local.json'
+        if ((Test-Path -LiteralPath $positionFile) -and ((Get-Item -LiteralPath $positionFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The location file is a link and will not be used.'
+        }
+    } elseif (!$Uninstall) {
+        throw 'The wallpaper directory is missing. Wait for Steam to finish downloading it.'
+    }
+
+    if (!$Uninstall) {
+        if ((New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($project))).DriveFormat -ne 'NTFS') {
+            throw 'The helper stores location only on an NTFS drive, where it can restrict file access.'
+        }
+        $metadata = Get-Content -LiteralPath (Join-Path $project 'project.json') -Raw | ConvertFrom-Json
+        if ($metadata.file -ne 'index.html' -or ($subscription -and $metadata.workshopid -ne '3844991728') -or
+            ($privateCopy -and ($metadata.visibility -ne 'private' -or $metadata.workshopid))) {
+            throw 'The selected directory does not contain the expected City Overlook project.'
+        }
+        $script = Join-Path $project 'wallpaper.js'
+        if (($subscription -and [int]$metadata.version -lt 4) -or !$metadata.general.properties.requestpclocation -or
+            !(Test-Path -LiteralPath $script -PathType Leaf) -or
+            !(Select-String -LiteralPath $script -SimpleMatch 'city-overlook-location.local.json' -Quiet)) {
+            throw 'This City Overlook copy is too old for the helper. Wait for Steam to download Workshop version 4 or later, then try again.'
+        }
+    }
+}
+
 
 if ($Install) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -40,7 +122,7 @@ if ($Install) {
     $scheduler.Connect()
     $folder = $scheduler.GetFolder('\')
     $task = $scheduler.NewTask(0)
-    $task.RegistrationInfo.Description = 'Refreshes the private City Overlook wallpaper location at sign-in and hourly.'
+    $task.RegistrationInfo.Description = 'Refreshes the City Overlook wallpaper location at sign-in and hourly.'
     $task.Principal.UserId = $sid
     $task.Principal.LogonType = 3  # Interactive token for the current user.
     $task.Settings.StartWhenAvailable = $true
@@ -66,12 +148,11 @@ if ($Install) {
 }
 
 if ($Uninstall) {
-    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($task) {
-        Stop-ScheduledTask -InputObject $task -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -InputObject $task -Confirm:$false
+    if ($registeredTask) {
+        Stop-ScheduledTask -InputObject $registeredTask -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -InputObject $registeredTask -Confirm:$false
     }
-    if (Test-Path -LiteralPath $positionFile -PathType Leaf) {
+    if ($positionFile -and (Test-Path -LiteralPath $positionFile -PathType Leaf)) {
         Remove-Item -LiteralPath $positionFile
     }
     if (Test-Path -LiteralPath $installedScript -PathType Leaf) {
