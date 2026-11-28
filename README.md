@@ -2,18 +2,36 @@
 
 Optional Windows helper for [Memedroids – City Overlook on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3844991728). It reads Windows Location Services at sign-in and once per hour. Each run exits after updating the wallpaper's local position file.
 
-## Install
+## Install for the Steam Workshop wallpaper
 
-1. Subscribe to the Workshop item. In Wallpaper Engine, right-click the installed wallpaper and select **Open in Explorer**. Copy the path from the Explorer address bar. For this item the path ends in `steamapps\workshop\content\431960\3844991728`.
-2. Clone this repository. Run the command below from its folder in Windows PowerShell, with the copied path. The Steam library must be on NTFS to protect the generated file. A private **City Overlook Live** copy in Wallpaper Engine's `myprojects` directory works too.
+1. Subscribe to [Memedroids – City Overlook](https://steamcommunity.com/sharedfiles/filedetails/?id=3844991728) and let Steam download version 4 or later. Use Windows 10 or 11, enable Windows Location Services, and install the wallpaper in an NTFS Steam library.
+2. Clone this repository and install the helper from its folder.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\City-Overlook-Location.ps1 -Install -ProjectDirectory 'C:\Path\To\steamapps\workshop\content\431960\3844991728'
+git clone https://github.com/theKokytus/city-overlook-location-helper.git
+cd city-overlook-location-helper
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\City-Overlook-Location.ps1 -Install
 ```
 
-The installer registers the **City Overlook Location Helper** task for your Windows account and runs it once. Leave **Location** blank. **Show diagnostics** reports **Windows helper** when a recent position is in use. Live weather has its own opt-in under **Forecast source**.
+The installer searches Steam’s main and additional libraries for the subscribed wallpaper. It registers **City Overlook Location Helper** for your Windows account and runs it once. It then refreshes at sign-in and on the hour. Leave **Location** blank in Wallpaper Engine. **Show diagnostics** reports **Windows helper** when a recent position is in use. Live weather has its own opt-in under **Forecast source**.
 
-Run the same command without `-Install` to refresh once. Replace `-Install` with `-Uninstall` to remove the task and its local data. The helper runs as your signed-in user. The process-scoped `RemoteSigned` setting leaves Windows execution policy settings alone.
+If you prefer to download the script from GitHub, save and review it before running the same PowerShell command from its folder. Windows may mark the downloaded script as coming from the internet. If you trust the reviewed file, use **Properties → Unblock** on that file only. The command uses process-scoped **RemoteSigned**.
+
+### Choose a different Steam library
+
+If more than one subscription copy is installed, or Steam discovery misses your library, right-click the applied wallpaper in Wallpaper Engine and choose **Open in Explorer**. Pass that folder with `-ProjectDirectory`. The Workshop copy’s path ends in `steamapps\workshop\content\431960\3844991728`. The explicit path also supports the private **City Overlook Live** developer copy. The Workshop editor folder is excluded.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\City-Overlook-Location.ps1 -Install -ProjectDirectory 'D:\SteamLibrary\steamapps\workshop\content\431960\3844991728'
+```
+
+### Refresh or uninstall
+
+To refresh once without registering a task, omit `-Install`. To remove the installed task and its location file, run the command below. It uses the folder configured at installation, even if you have since unsubscribed.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\City-Overlook-Location.ps1 -Uninstall
+```
 
 ## If the wallpaper still shows a time-zone estimate
 
