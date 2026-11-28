@@ -11,6 +11,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 }
 $taskName = 'City Overlook Location Helper'
 $installedScript = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CityOverlookLocation\City-Overlook-Location.ps1'
+$installedLauncher = Join-Path (Split-Path -Parent $installedScript) 'City-Overlook-Location-Launcher.exe'
 
 function Find-WorkshopProject {
     $steamPath = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue
@@ -52,23 +53,29 @@ function Find-WorkshopProject {
 }
 
 $registeredTask = $null
-if ($Uninstall) {
+if ($Install -or $Uninstall) {
     $registeredTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     if ($registeredTask) {
         $action = @($registeredTask.Actions)
         $arguments = $action[0].Arguments
         $ownScript = '-File "' + $installedScript + '" -ProjectDirectory "'
-        if ($action.Count -ne 1 -or !$arguments -or !$arguments.Contains($ownScript) -or
-            $arguments -notmatch '-ProjectDirectory "([^"]+)"$') {
+        if ($action.Count -eq 1 -and $action[0].Execute -eq $installedLauncher -and $arguments -match '^"([^"]+)"$') {
+            $configured = $Matches[1]
+        } elseif ($action.Count -eq 1 -and [IO.Path]::GetFileName($action[0].Execute) -eq 'powershell.exe' -and
+            $arguments -and $arguments.Contains($ownScript) -and $arguments -match '-ProjectDirectory "([^"]+)"$') {
+            $configured = $Matches[1]
+        } else {
             throw 'The matching task name is in use by another action. Check it in Task Scheduler.'
         }
-        $configured = $Matches[1]
-        if ($ProjectDirectory -and [IO.Path]::GetFullPath($ProjectDirectory).TrimEnd('\') -ne $configured) {
-            throw 'The specified folder does not match this task. Run -Uninstall without a path to remove the configured installation.'
+        if ($Uninstall) {
+            if ($ProjectDirectory -and [IO.Path]::GetFullPath($ProjectDirectory).TrimEnd('\') -ne $configured) {
+                throw 'The specified folder does not match this task. Run -Uninstall without a path to remove the configured installation.'
+            }
+            $ProjectDirectory = $configured
         }
-        $ProjectDirectory = $configured
     }
-} elseif (!$ProjectDirectory) {
+}
+if (!$Uninstall -and !$ProjectDirectory) {
     $ProjectDirectory = Find-WorkshopProject
 }
 
@@ -114,7 +121,63 @@ if ($ProjectDirectory) {
 if ($Install) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $sid = $identity.User.Value
-    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $installedScript) -Force
+    if ($registeredTask -and $registeredTask.State -eq 'Running') {
+        throw 'The location helper is running. Retry once the task returns to Ready.'
+    }
+    $installFolder = Split-Path -Parent $installedScript
+    $null = New-Item -ItemType Directory -Path $installFolder -Force
+    $launcherSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+
+internal static class CityOverlookLauncher
+{
+    private static int Main(string[] args)
+    {
+        if (args.Length != 1 || !Path.IsPathRooted(args[0]) || args[0].IndexOf('"') >= 0)
+            return 2;
+
+        string folder = AppDomain.CurrentDomain.BaseDirectory;
+        string script = Path.Combine(folder, "City-Overlook-Location.ps1");
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"" +
+                script + "\" -ProjectDirectory \"" + args[0] + "\"",
+            WorkingDirectory = folder,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        try
+        {
+            using (Process helper = Process.Start(start))
+            {
+                if (helper == null)
+                    return 1;
+                helper.WaitForExit();
+                return helper.ExitCode;
+            }
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+}
+'@
+    $build = Join-Path $installFolder ('.launcher-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Add-Type -TypeDefinition $launcherSource -OutputType WindowsApplication -OutputAssembly $build
+        if ([IO.File]::Exists($installedLauncher)) {
+            [IO.File]::Replace($build, $installedLauncher, [NullString]::Value)
+        } else {
+            [IO.File]::Move($build, $installedLauncher)
+        }
+    } finally {
+        if ([IO.File]::Exists($build)) { [IO.File]::Delete($build) }
+    }
     if (-not [string]::Equals($PSCommandPath, $installedScript, [StringComparison]::OrdinalIgnoreCase)) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $installedScript
     }
@@ -137,9 +200,8 @@ if ($Install) {
     $hourly.StartBoundary = $now.Date.AddHours($now.Hour + 1).ToString('yyyy-MM-ddTHH:mm:ss')
     $hourly.Repetition.Interval = 'PT1H'
     $action = $task.Actions.Create(0)
-    $action.Path = Join-Path $PSHOME 'powershell.exe'
-    $action.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' +
-        $installedScript + '" -ProjectDirectory "' + $project + '"'
+    $action.Path = $installedLauncher
+    $action.Arguments = '"' + $project + '"'
     $registered = $folder.RegisterTaskDefinition($taskName, $task, 6, $sid, $null, 3, $null)
     # A user already signed in gets a position now as well as on future sign-ins.
     try { $null = $registered.Run($null) } catch { Write-Warning 'The task was registered but could not be started now.' }
@@ -155,8 +217,8 @@ if ($Uninstall) {
     if ($positionFile -and (Test-Path -LiteralPath $positionFile -PathType Leaf)) {
         Remove-Item -LiteralPath $positionFile
     }
-    if (Test-Path -LiteralPath $installedScript -PathType Leaf) {
-        Remove-Item -LiteralPath $installedScript
+    foreach ($file in @($installedScript, $installedLauncher)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
     }
     Write-Output 'City Overlook Location Helper uninstalled.'
     return
